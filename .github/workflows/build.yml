@@ -7,33 +7,46 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
       - name: install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential uuid-dev iasl nasm python3 git
+          sudo apt-get install -y build-essential uuid-dev iasl nasm python3 python3-pip git \
+                                  gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
 
       - name: fetch edk2-mtk
         run: git clone --recursive https://github.com/linux-mediatek/edk2-mtk "$HOME/edk2-mtk"
 
       - name: install platform package
         run: |
-          mkdir -p "$HOME/edk2-mtk/Common/edk2-platforms/Platform/OPPO"
-          cp -a PBBM00Pkg "$HOME/edk2-mtk/Common/edk2-platforms/Platform/OPPO/PBBM00Pkg"
+          mkdir -p "$HOME/edk2-mtk/Platform/OPPO"
+          cp -a PBBM00Pkg "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg"
+          ls -la "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg"
+
+      - name: setup
+        run: |
+          cd "$HOME/edk2-mtk"
+          chmod +x build.sh
+          ./build.sh -s -t RELEASE OPPO/PBBM00Pkg 2>&1 | tee setup.log
+        continue-on-error: true
 
       - name: build
         run: |
           cd "$HOME/edk2-mtk"
-          python3 PlatformBuild.py --setup
-          python3 PlatformBuild.py --build
+          set -o pipefail
+          ./build.sh -t RELEASE OPPO/PBBM00Pkg 2>&1 | tee build.log
 
       - name: collect FD and make boot.img
+        if: always()
         run: |
-          FD=$(find "$HOME/edk2-mtk/Build" -name '*shimmed.gz' | sort | tail -n1)
+          echo "--- logs ---"
+          tail -n 80 build.log 2>/dev/null || true
+          FD=$(find "$HOME/edk2-mtk/Build" -name '*shimmed.gz' 2>/dev/null | sort | tail -n1)
           echo "FD=$FD"
+          if [ -z "$FD" ]; then echo "no FD produced"; exit 1; fi
           cp "$FD" fd.shimmed.gz
           python3 tools/mkbootimg.py \
             --kernel fd.shimmed.gz --dtb payload/pbbm00.dtb \
@@ -46,10 +59,14 @@ jobs:
             --output boot-PBBM00.img
           ls -lh boot-PBBM00.img
 
-      - uses: actions/upload-artifact@v4
+      - name: upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: pbbm00-uefi
           path: |
             boot-PBBM00.img
             fd.shimmed.gz
-          if-no-files-found: error
+            build.log
+            setup.log
+          if-no-files-found: warn
