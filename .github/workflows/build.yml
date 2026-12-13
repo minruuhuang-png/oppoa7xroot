@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CLANG38_BIN: /usr/local/bin/
+  CLANG38_BIN: /usr/lib/llvm-14/bin/
   CLANG38_AARCH64_PREFIX: aarch64-linux-gnu-
 
 jobs:
@@ -23,27 +23,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential uuid-dev iasl nasm python3 python3-pip git \
-                                  clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
-
-      - name: link llvm tools
-        run: |
-          sudo mkdir -p /usr/local/bin
-          sudo ln -sf "$(command -v clang)" /usr/local/bin/clang
-          for t in llvm-ar llvm-objcopy llvm-rc llvm-nm llvm-strip; do
-            p=$(command -v $t || true)
-            [ -z "$p" ] && p=$(command -v ${t}-14 || command -v ${t}-15 || command -v ${t}-16 || true)
-            if [ -n "$p" ]; then sudo ln -sf "$p" /usr/local/bin/$t; fi
-          done
-          ls -l /usr/local/bin/llvm-ar /usr/local/bin/clang || true
-          aarch64-linux-gnu-objcopy --version | head -1
+                                  clang lld llvm llvm-14-linker-tools \
+                                  gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          python3 -m pip install --upgrade pip
+          python3 -m pip install edk2-pytool-extensions edk2-pytool-library
+          python3 -c "import edk2toolext; print('pytools OK')"
 
       - name: fetch edk2-mtk
-        run: git clone --recursive https://github.com/linux-mediatek/edk2-mtk "$HOME/edk2-mtk"
+        run: |
+          git clone --recursive https://github.com/linux-mediatek/edk2-mtk "$HOME/edk2-mtk"
+          ls "$HOME/edk2-mtk/Common/edk2/BaseTools/Makefile"
+          ls "$HOME/edk2-mtk/Silicon/MediaTek/MT8183Pkg/MT8183.dsc"
+          ls "$HOME/edk2-mtk/BootShim/Makefile"
 
       - name: install package
         run: |
           mkdir -p "$HOME/edk2-mtk/Platform/OPPO"
           cp -a PBBM00Pkg "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg"
+          ln -sfn "$HOME/edk2-mtk/Common/edk2/ArmPkg" "$HOME/edk2-mtk/ArmPkg"
+          ls "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg/PlatformBuild.py"
 
       - name: basetools
         continue-on-error: true
@@ -69,12 +67,10 @@ jobs:
 
       - name: collect
         if: always()
+        continue-on-error: true
         run: |
-          echo "=== tails ==="
-          for f in basetools setup build; do
-            echo "----- $f.log (tail 40) -----"
-            tail -n 40 "$GITHUB_WORKSPACE/$f.log" 2>/dev/null || echo "(missing)"
-          done
+          set +e
+          for f in setup build; do echo "----- $f.log (tail 40) -----"; tail -n 40 "$GITHUB_WORKSPACE/$f.log" 2>/dev/null; done
           FD=$(find "$HOME/edk2-mtk/Build" -name '*shimmed.gz' 2>/dev/null | sort | tail -n1)
           echo "FD=$FD"
           if [ -n "$FD" ]; then
@@ -90,20 +86,7 @@ jobs:
               --output boot-PBBM00.img
             ls -lh boot-PBBM00.img
           fi
-
-      - name: publish logs
-        if: always()
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          cat basetools.log setup.log build.log 2>/dev/null | tail -n 500 > failed.log || true
-          [ -f failed.log ] || echo "no logs" > failed.log
-          echo "===== paste attempt ====="
-          URL=$(curl -s --data-binary @failed.log https://paste.rs || true)
-          echo "paste.rs -> $URL" | tee paste-url.txt
-          if ! echo "$URL" | grep -q 'http'; then
-            URL2=$(curl -s -T failed.log https://bashupload.com || true)
-            echo "bashupload -> $URL2" | tee -a paste-url.txt
-          fi
+          exit 0
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -115,6 +98,4 @@ jobs:
             basetools.log
             setup.log
             build.log
-            failed.log
-            paste-url.txt
           if-no-files-found: warn
