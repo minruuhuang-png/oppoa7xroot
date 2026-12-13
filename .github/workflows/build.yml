@@ -28,6 +28,8 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install edk2-pytool-extensions edk2-pytool-library
           python3 -c "import edk2toolext; print('pytools OK')"
+          test -x "${CLANG38_BIN}clang" && echo "clang OK"
+          aarch64-linux-gnu-gcc --version | head -1
 
       - name: fetch edk2-mtk
         run: |
@@ -42,6 +44,15 @@ jobs:
           cp -a PBBM00Pkg "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg"
           ln -sfn "$HOME/edk2-mtk/Common/edk2/ArmPkg" "$HOME/edk2-mtk/ArmPkg"
           ls "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg/PlatformBuild.py"
+          ls "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg/Drivers/UsbXhciDxe/UsbXhciDxe.c"
+
+      - name: add XHCI components
+        run: |
+          DSC="$HOME/edk2-mtk/Silicon/MediaTek/MT8183Pkg/MT8183.dsc"
+          if ! grep -q "UsbXhciDxe" "$DSC"; then
+            printf '\n  MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf\n  PBBM00Pkg/Drivers/UsbXhciDxe/UsbXhciDxe.inf\n' >> "$DSC"
+          fi
+          tail -n 10 "$DSC"
 
       - name: basetools
         continue-on-error: true
@@ -76,13 +87,17 @@ jobs:
           if [ -n "$FD" ]; then
             cp "$FD" fd.shimmed.gz
             python3 tools/mkbootimg.py \
-              --kernel fd.shimmed.gz --dtb payload/pbbm00.dtb \
+              --kernel fd.shimmed.gz \
+              --dtb payload/pbbm00.dtb \
+              --ramdisk payload/ramdisk \
+              --recovery_dtbo payload/recovery-dtbo.bin \
               --cmdline "bootopt=64S3,32N2,64N2" \
               --header_version 1 --append-dtb --pagesize 2048 \
               --base 0x40000000 --kernel_offset 0x80000 \
+              --second_offset 0xf00000 \
               --dtb_offset 0x14000000 --tags_offset 0x14000000 \
               --ramdisk_offset 0x15000000 \
-              --os_version 11.0.0 --os_patch_level 2022-07 \
+              --os_version 9.0.0 --os_patch_level 2021-01 \
               --output boot-PBBM00.img
             ls -lh boot-PBBM00.img
           fi
