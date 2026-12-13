@@ -186,7 +186,8 @@ jobs:
 
             DEBUG ((DEBUG_INFO, "UsbXhci: registered non-discoverable XHCI\n"));
             return EFI_SUCCESS;
-          }          EOF
+          }
+          EOF
 
           cat > "$PKG/Drivers/UsbXhciDxe/UsbXhciDxe.inf" <<'EOF'
           ## @file
@@ -219,7 +220,12 @@ jobs:
             NonDiscoverableDeviceRegistrationLib
 
           [Protocols]
-            gEdkiiNonDiscoverableDeviceProtocolGuid          EOF
+            gEdkiiNonDiscoverableDeviceProtocolGuid
+          EOF
+
+          test -s "$PKG/Drivers/UsbXhciDxe/UsbXhciDxe.c"
+          test -s "$PKG/Drivers/UsbXhciDxe/UsbXhciDxe.inf"
+          tail -n 3 "$PKG/Drivers/UsbXhciDxe/UsbXhciDxe.inf"
 
           FDF="$PKG/pbbm00.fdf"
           if ! grep -q "UsbXhciDxe" "$FDF"; then
@@ -231,7 +237,7 @@ jobs:
           truncate -s 164 payload/ramdisk
 
           grep -n "Xhci\|NonDiscoverable" "$FDF"
-          ls -l payload
+          ls -l payload "$PKG/Drivers/UsbXhciDxe"
 
       - name: add XHCI components to DSC
         run: |
@@ -268,7 +274,7 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          for f in setup build; do echo "----- $f.log (tail 40) -----"; tail -n 40 "$GITHUB_WORKSPACE/$f.log" 2>/dev/null; done
+          for f in setup build; do echo "----- $f.log (tail 60) -----"; tail -n 60 "$GITHUB_WORKSPACE/$f.log" 2>/dev/null; done
           FD=$(find "$HOME/edk2-mtk/Build" -name '*shimmed.gz' 2>/dev/null | sort | tail -n1)
           echo "FD=$FD"
           if [ -n "$FD" ]; then
