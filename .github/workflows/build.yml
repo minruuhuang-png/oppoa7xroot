@@ -38,21 +38,145 @@ jobs:
           ls "$HOME/edk2-mtk/Silicon/MediaTek/MT8183Pkg/MT8183.dsc"
           ls "$HOME/edk2-mtk/BootShim/Makefile"
 
-      - name: install package
+      - name: install package and inject XHCI driver
         run: |
+          set -e
           mkdir -p "$HOME/edk2-mtk/Platform/OPPO"
           cp -a PBBM00Pkg "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg"
-          ln -sfn "$HOME/edk2-mtk/Common/edk2/ArmPkg" "$HOME/edk2-mtk/ArmPkg"
-          ls "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg/PlatformBuild.py"
-          ls "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg/Drivers/UsbXhciDxe/UsbXhciDxe.c"
+          PKG="$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg"
+          mkdir -p "$PKG/Drivers/UsbXhciDxe"
 
-      - name: add XHCI components
+          cat > "$PKG/Drivers/UsbXhciDxe/UsbXhciDxe.c" <<'EOF'
+#include <Uefi.h>
+#include <Library/DebugLib.h>
+#include <Library/IoLib.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include <Library/NonDiscoverableDeviceRegistrationLib.h>
+#include <Protocol/NonDiscoverableDevice.h>
+
+#define INFRA_AO_BASE            0x10001000U
+#define INFRA_AO_GATE_SET2       0x00A4U
+#define INFRA_AO_GATE_STA2       0x00ACU
+#define APMIXED_BASE             0x1000C000U
+#define APMIXED_SSUSB26M_REG     0x0020U
+#define APMIXED_SSUSB26M_BIT     4
+#define USB_XHCI_BASE            0x11200000U
+#define USB_XHCI_SIZE            0x00010000U
+#define USB_IPPC_BASE            0x11203E00U
+#define U3D_SSUSB_IP_PW_CTRL0    0x0000U
+#define U3D_SSUSB_IP_PW_CTRL1    0x0004U
+#define U3D_SSUSB_IP_PW_CTRL2    0x0008U
+#define U3D_SSUSB_IP_PW_CTRL3    0x000CU
+#define U3D_SSUSB_IP_PW_STS1     0x0010U
+#define SSUSB_IP_SW_RST          BIT0
+#define SSUSB_IP_HOST_PDN        BIT0
+#define SSUSB_IP_DEV_PDN         BIT0
+#define SSUSB_IP_PCIE_PDN        BIT0
+#define INFRA_GATE_USB           BIT1
+#define INFRA_GATE_UNIPRO_SCK    BIT11
+
+STATIC VOID MtkUsbEnableGates (VOID)
+{
+  UINT32 Val;
+  Val  = MmioRead32 (APMIXED_BASE + APMIXED_SSUSB26M_REG);
+  Val &= ~(1U << APMIXED_SSUSB26M_BIT);
+  MmioWrite32 (APMIXED_BASE + APMIXED_SSUSB26M_REG, Val);
+  MmioWrite32 (INFRA_AO_BASE + INFRA_AO_GATE_SET2, INFRA_GATE_USB | INFRA_GATE_UNIPRO_SCK);
+  gBS->Stall (1000);
+  DEBUG ((DEBUG_INFO, "UsbXhci: gate sta2=0x%08x\n", MmioRead32 (INFRA_AO_BASE + INFRA_AO_GATE_STA2)));
+}
+
+STATIC VOID MtkUsbIpInit (VOID)
+{
+  UINT32 Val;
+  UINTN  i;
+  MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL0, SSUSB_IP_SW_RST);
+  gBS->Stall (1000);
+  MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL0, 0);
+  gBS->Stall (1000);
+  MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL2, SSUSB_IP_DEV_PDN);
+  MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL3, SSUSB_IP_PCIE_PDN);
+  Val  = MmioRead32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL1);
+  Val &= ~SSUSB_IP_HOST_PDN;
+  MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL1, Val);
+  for (i = 0; i < 100; i++) {
+    Val = MmioRead32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_STS1);
+    if ((Val & 0x2U) != 0) break;
+    gBS->Stall (100);
+  }
+  DEBUG ((DEBUG_INFO, "UsbXhci: sts1=0x%08x loops=%u\n", MmioRead32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_STS1), (UINT32)i));
+}
+
+EFI_STATUS EFIAPI UsbXhciDxeEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+{
+  EFI_STATUS Status;
+  MtkUsbEnableGates ();
+  MtkUsbIpInit ();
+  DEBUG ((DEBUG_INFO, "UsbXhci: TODO phy init\n"));
+  Status = RegisterNonDiscoverableMmioDevice (
+             NonDiscoverableDeviceTypeXhci,
+             NonDiscoverableDeviceDmaTypeNonCoherent,
+             NULL, NULL, 1,
+             (UINTN)USB_XHCI_BASE, (UINTN)USB_XHCI_SIZE);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "UsbXhci: register failed %r\n", Status));
+    return Status;
+  }
+  DEBUG ((DEBUG_INFO, "UsbXhci: registered non-discoverable XHCI\n"));
+  return EFI_SUCCESS;
+}
+EOF
+
+          cat > "$PKG/Drivers/UsbXhciDxe/UsbXhciDxe.inf" <<'EOF'
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = UsbXhciDxe
+  FILE_GUID                      = 3B0D6C7E-9F21-4C8A-9D33-7C1E5A2B4F60
+  MODULE_TYPE                    = UEFI_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = UsbXhciDxeEntry
+
+[Sources]
+  UsbXhciDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  IoLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  NonDiscoverableDeviceRegistrationLib
+
+[Protocols]
+  gEdkiiNonDiscoverableDeviceProtocolGuid
+EOF
+
+          # FDF: add XHCI controller + our driver after UsbMassStorageDxe
+          FDF="$PKG/pbbm00.fdf"
+          if ! grep -q "UsbXhciDxe" "$FDF"; then
+            sed -i '/UsbMassStorageDxe.inf/a INF MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf\nINF PBBM00Pkg/Drivers/UsbXhciDxe/UsbXhciDxe.inf' "$FDF"
+          fi
+
+          # payload extras: 164-byte placeholder ramdisk (LK asserts ramdisk_size != 0)
+          mkdir -p payload
+          printf 'Dummy Ramdisk to satisfy bootloader check: bootimg_ramdisk_sz != 0' > payload/ramdisk
+          head -c 164 /dev/zero >> payload/ramdisk 2>/dev/null || true
+          truncate -s 164 payload/ramdisk
+
+          grep -n "Xhci" "$FDF"
+          ls -l payload
+
+      - name: add XHCI components to DSC
         run: |
           DSC="$HOME/edk2-mtk/Silicon/MediaTek/MT8183Pkg/MT8183.dsc"
           if ! grep -q "UsbXhciDxe" "$DSC"; then
             printf '\n  MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf\n  PBBM00Pkg/Drivers/UsbXhciDxe/UsbXhciDxe.inf\n' >> "$DSC"
           fi
-          tail -n 10 "$DSC"
+          tail -n 6 "$DSC"
 
       - name: basetools
         continue-on-error: true
@@ -90,7 +214,6 @@ jobs:
               --kernel fd.shimmed.gz \
               --dtb payload/pbbm00.dtb \
               --ramdisk payload/ramdisk \
-              --recovery_dtbo payload/recovery-dtbo.bin \
               --cmdline "bootopt=64S3,32N2,64N2" \
               --header_version 1 --append-dtb --pagesize 2048 \
               --base 0x40000000 --kernel_offset 0x80000 \
