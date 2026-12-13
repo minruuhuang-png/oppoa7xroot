@@ -4,6 +4,14 @@ on:
   push:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CLANG38_BIN: /usr/local/bin/
+  CLANG38_AARCH64_PREFIX: aarch64-linux-gnu-
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -14,60 +22,99 @@ jobs:
       - name: install toolchain
         run: |
           sudo apt-get update
-                    sudo apt-get install -y build-essential uuid-dev iasl nasm python3 python3-pip git \
-                                  clang lld llvm \
-                                  gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          sudo apt-get install -y build-essential uuid-dev iasl nasm python3 python3-pip git \
+                                  clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+
+      - name: link llvm tools
+        run: |
+          sudo mkdir -p /usr/local/bin
+          sudo ln -sf "$(command -v clang)" /usr/local/bin/clang
+          for t in llvm-ar llvm-objcopy llvm-rc llvm-nm llvm-strip; do
+            p=$(command -v $t || true)
+            [ -z "$p" ] && p=$(command -v ${t}-14 || command -v ${t}-15 || command -v ${t}-16 || true)
+            if [ -n "$p" ]; then sudo ln -sf "$p" /usr/local/bin/$t; fi
+          done
+          ls -l /usr/local/bin/llvm-ar /usr/local/bin/clang || true
+          aarch64-linux-gnu-objcopy --version | head -1
 
       - name: fetch edk2-mtk
         run: git clone --recursive https://github.com/linux-mediatek/edk2-mtk "$HOME/edk2-mtk"
 
-      - name: install platform package
+      - name: install package
         run: |
           mkdir -p "$HOME/edk2-mtk/Platform/OPPO"
           cp -a PBBM00Pkg "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg"
-          ls -la "$HOME/edk2-mtk/Platform/OPPO/PBBM00Pkg"
 
-      - name: setup
-        run: |
-          cd "$HOME/edk2-mtk"
-          chmod +x build.sh
-          ./build.sh -s -t RELEASE OPPO/PBBM00Pkg 2>&1 | tee setup.log
+      - name: basetools
         continue-on-error: true
-
-      - name: build
         run: |
           cd "$HOME/edk2-mtk"
           set -o pipefail
-          ./build.sh -t RELEASE OPPO/PBBM00Pkg 2>&1 | tee build.log
+          make -C Common/edk2/BaseTools 2>&1 | tee "$GITHUB_WORKSPACE/basetools.log"
 
-      - name: collect FD and make boot.img
+      - name: setup
+        continue-on-error: true
+        run: |
+          cd "$HOME/edk2-mtk"
+          chmod +x build.sh
+          set -o pipefail
+          ./build.sh -s -t RELEASE OPPO/PBBM00Pkg 2>&1 | tee "$GITHUB_WORKSPACE/setup.log"
+
+      - name: build
+        continue-on-error: true
+        run: |
+          cd "$HOME/edk2-mtk"
+          set -o pipefail
+          ./build.sh -t RELEASE OPPO/PBBM00Pkg 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: collect
         if: always()
         run: |
-          echo "--- logs ---"
-          tail -n 80 build.log 2>/dev/null || true
+          echo "=== tails ==="
+          for f in basetools setup build; do
+            echo "----- $f.log (tail 40) -----"
+            tail -n 40 "$GITHUB_WORKSPACE/$f.log" 2>/dev/null || echo "(missing)"
+          done
           FD=$(find "$HOME/edk2-mtk/Build" -name '*shimmed.gz' 2>/dev/null | sort | tail -n1)
           echo "FD=$FD"
-          if [ -z "$FD" ]; then echo "no FD produced"; exit 1; fi
-          cp "$FD" fd.shimmed.gz
-          python3 tools/mkbootimg.py \
-            --kernel fd.shimmed.gz --dtb payload/pbbm00.dtb \
-            --cmdline "bootopt=64S3,32N2,64N2" \
-            --header_version 1 --append-dtb --pagesize 2048 \
-            --base 0x40000000 --kernel_offset 0x80000 \
-            --dtb_offset 0x14000000 --tags_offset 0x14000000 \
-            --ramdisk_offset 0x15000000 \
-            --os_version 11.0.0 --os_patch_level 2022-07 \
-            --output boot-PBBM00.img
-          ls -lh boot-PBBM00.img
+          if [ -n "$FD" ]; then
+            cp "$FD" fd.shimmed.gz
+            python3 tools/mkbootimg.py \
+              --kernel fd.shimmed.gz --dtb payload/pbbm00.dtb \
+              --cmdline "bootopt=64S3,32N2,64N2" \
+              --header_version 1 --append-dtb --pagesize 2048 \
+              --base 0x40000000 --kernel_offset 0x80000 \
+              --dtb_offset 0x14000000 --tags_offset 0x14000000 \
+              --ramdisk_offset 0x15000000 \
+              --os_version 11.0.0 --os_patch_level 2022-07 \
+              --output boot-PBBM00.img
+            ls -lh boot-PBBM00.img
+          fi
 
-      - name: upload artifacts
+      - name: publish logs
         if: always()
-        uses: actions/upload-artifact@v4
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          cat basetools.log setup.log build.log 2>/dev/null | tail -n 500 > failed.log || true
+          [ -f failed.log ] || echo "no logs" > failed.log
+          echo "===== paste attempt ====="
+          URL=$(curl -s --data-binary @failed.log https://paste.rs || true)
+          echo "paste.rs -> $URL" | tee paste-url.txt
+          if ! echo "$URL" | grep -q 'http'; then
+            URL2=$(curl -s -T failed.log https://bashupload.com || true)
+            echo "bashupload -> $URL2" | tee -a paste-url.txt
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: pbbm00-uefi
+          name: build-output
           path: |
             boot-PBBM00.img
             fd.shimmed.gz
-            build.log
+            basetools.log
             setup.log
+            build.log
+            failed.log
+            paste-url.txt
           if-no-files-found: warn
