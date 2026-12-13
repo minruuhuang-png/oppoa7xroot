@@ -47,136 +47,199 @@ jobs:
           mkdir -p "$PKG/Drivers/UsbXhciDxe"
 
           cat > "$PKG/Drivers/UsbXhciDxe/UsbXhciDxe.c" <<'EOF'
-#include <Uefi.h>
-#include <Library/DebugLib.h>
-#include <Library/IoLib.h>
-#include <Library/UefiBootServicesTableLib.h>
-#include <Library/NonDiscoverableDeviceRegistrationLib.h>
-#include <Protocol/NonDiscoverableDevice.h>
+          /** @file
+            UsbXhciDxe - register MediaTek MT6771 USB3 controller as non-discoverable XHCI.
 
-#define INFRA_AO_BASE            0x10001000U
-#define INFRA_AO_GATE_SET2       0x00A4U
-#define INFRA_AO_GATE_STA2       0x00ACU
-#define APMIXED_BASE             0x1000C000U
-#define APMIXED_SSUSB26M_REG     0x0020U
-#define APMIXED_SSUSB26M_BIT     4
-#define USB_XHCI_BASE            0x11200000U
-#define USB_XHCI_SIZE            0x00010000U
-#define USB_IPPC_BASE            0x11203E00U
-#define U3D_SSUSB_IP_PW_CTRL0    0x0000U
-#define U3D_SSUSB_IP_PW_CTRL1    0x0004U
-#define U3D_SSUSB_IP_PW_CTRL2    0x0008U
-#define U3D_SSUSB_IP_PW_CTRL3    0x000CU
-#define U3D_SSUSB_IP_PW_STS1     0x0010U
-#define SSUSB_IP_SW_RST          BIT0
-#define SSUSB_IP_HOST_PDN        BIT0
-#define SSUSB_IP_DEV_PDN         BIT0
-#define SSUSB_IP_PCIE_PDN        BIT0
-#define INFRA_GATE_USB           BIT1
-#define INFRA_GATE_UNIPRO_SCK    BIT11
+            This is a *minimal bring-up*: it enables the 26M clock gate and the infra USB
+            gates, resets the IPPC block, takes the controller out of host power-down and
+            publishes 0x11200000 as an XHCI MMIO device. Generic XhciDxe then binds it.
 
-STATIC VOID MtkUsbEnableGates (VOID)
-{
-  UINT32 Val;
-  Val  = MmioRead32 (APMIXED_BASE + APMIXED_SSUSB26M_REG);
-  Val &= ~(1U << APMIXED_SSUSB26M_BIT);
-  MmioWrite32 (APMIXED_BASE + APMIXED_SSUSB26M_REG, Val);
-  MmioWrite32 (INFRA_AO_BASE + INFRA_AO_GATE_SET2, INFRA_GATE_USB | INFRA_GATE_UNIPRO_SCK);
-  gBS->Stall (1000);
-  DEBUG ((DEBUG_INFO, "UsbXhci: gate sta2=0x%08x\n", MmioRead32 (INFRA_AO_BASE + INFRA_AO_GATE_STA2)));
-}
+            NOT DONE YET (see docs/19): MTK T-PHY init (0x11F40000), clock mux setup.
+            Without PHY init the controller may not see any device; this driver is the
+            skeleton that lets us iterate on the real hardware.
 
-STATIC VOID MtkUsbIpInit (VOID)
-{
-  UINT32 Val;
-  UINTN  i;
-  MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL0, SSUSB_IP_SW_RST);
-  gBS->Stall (1000);
-  MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL0, 0);
-  gBS->Stall (1000);
-  MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL2, SSUSB_IP_DEV_PDN);
-  MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL3, SSUSB_IP_PCIE_PDN);
-  Val  = MmioRead32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL1);
-  Val &= ~SSUSB_IP_HOST_PDN;
-  MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL1, Val);
-  for (i = 0; i < 100; i++) {
-    Val = MmioRead32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_STS1);
-    if ((Val & 0x2U) != 0) break;
-    gBS->Stall (100);
-  }
-  DEBUG ((DEBUG_INFO, "UsbXhci: sts1=0x%08x loops=%u\n", MmioRead32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_STS1), (UINT32)i));
-}
+            SPDX-License-Identifier: BSD-2-Clause-Patent
+          **/
 
-EFI_STATUS EFIAPI UsbXhciDxeEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
-{
-  EFI_STATUS Status;
-  MtkUsbEnableGates ();
-  MtkUsbIpInit ();
-  DEBUG ((DEBUG_INFO, "UsbXhci: TODO phy init\n"));
-  Status = RegisterNonDiscoverableMmioDevice (
-             NonDiscoverableDeviceTypeXhci,
-             NonDiscoverableDeviceDmaTypeNonCoherent,
-             NULL, NULL, 1,
-             (UINTN)USB_XHCI_BASE, (UINTN)USB_XHCI_SIZE);
-  if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "UsbXhci: register failed %r\n", Status));
-    return Status;
-  }
-  DEBUG ((DEBUG_INFO, "UsbXhci: registered non-discoverable XHCI\n"));
-  return EFI_SUCCESS;
-}
-EOF
+          #include <Uefi.h>
+          #include <Library/BaseLib.h>
+          #include <Library/DebugLib.h>
+          #include <Library/IoLib.h>
+          #include <Library/UefiBootServicesTableLib.h>
+          #include <Library/NonDiscoverableDeviceRegistrationLib.h>
+          #include <Protocol/NonDiscoverableDevice.h>
+
+          #define INFRA_AO_BASE            0x10001000U
+          #define INFRA_AO_GATE_SET2       0x00A4U
+          #define INFRA_AO_GATE_CLR2       0x00A8U
+          #define INFRA_AO_GATE_STA2       0x00ACU
+
+          #define APMIXED_BASE             0x1000C000U
+          #define APMIXED_SSUSB26M_REG     0x0020U
+          #define APMIXED_SSUSB26M_BIT     4
+
+          #define USB_XHCI_BASE            0x11200000U
+          #define USB_XHCI_SIZE            0x00010000U
+          #define USB_IPPC_BASE            0x11203E00U
+          #define USB_IPPC_SIZE            0x00000100U
+
+          #define U3D_SSUSB_IP_PW_CTRL0    0x0000U
+          #define U3D_SSUSB_IP_PW_CTRL1    0x0004U
+          #define U3D_SSUSB_IP_PW_CTRL2    0x0008U
+          #define U3D_SSUSB_IP_PW_CTRL3    0x000CU
+          #define U3D_SSUSB_IP_PW_STS1     0x0010U
+
+          #define SSUSB_IP_SW_RST          BIT0
+          #define SSUSB_IP_HOST_PDN        BIT0
+          #define SSUSB_IP_DEV_PDN         BIT0
+          #define SSUSB_IP_PCIE_PDN        BIT0
+
+          #define INFRA_GATE_USB           BIT1
+          #define INFRA_GATE_UNIPRO_SCK    BIT11
+
+          STATIC
+          VOID
+          MtkUsbEnableGates (
+            VOID
+            )
+          {
+            UINT32 Val;
+
+            /* APMIXED SSUSB26M: inverted gate -> clear bit to enable */
+            Val = MmioRead32 (APMIXED_BASE + APMIXED_SSUSB26M_REG);
+            Val &= ~(1U << APMIXED_SSUSB26M_BIT);
+            MmioWrite32 (APMIXED_BASE + APMIXED_SSUSB26M_REG, Val);
+
+            /* INFRA_AO USB + UNIPRO_SCK gates: write 1 to SET register */
+            MmioWrite32 (INFRA_AO_BASE + INFRA_AO_GATE_SET2,
+                         INFRA_GATE_USB | INFRA_GATE_UNIPRO_SCK);
+
+            gBS->Stall (1000);
+            DEBUG ((DEBUG_INFO, "UsbXhci: infra gate sta2=0x%08x\n",
+                    MmioRead32 (INFRA_AO_BASE + INFRA_AO_GATE_STA2)));
+          }
+
+          STATIC
+          VOID
+          MtkUsbIpInit (
+            VOID
+            )
+          {
+            UINT32 Val;
+            UINTN  i;
+
+            /* soft reset the whole IP */
+            MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL0, SSUSB_IP_SW_RST);
+            gBS->Stall (1000);
+            MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL0, 0);
+            gBS->Stall (1000);
+
+            /* power down device + pcie blocks, power on host block */
+            MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL2, SSUSB_IP_DEV_PDN);
+            MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL3, SSUSB_IP_PCIE_PDN);
+            Val = MmioRead32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL1);
+            Val &= ~SSUSB_IP_HOST_PDN;
+            MmioWrite32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_CTRL1, Val);
+
+            /* wait for clock stable (best effort, short timeout) */
+            for (i = 0; i < 100; i++) {
+              Val = MmioRead32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_STS1);
+              if ((Val & 0x00000002U) != 0) {
+                break;
+              }
+              gBS->Stall (100);
+            }
+            DEBUG ((DEBUG_INFO, "UsbXhci: ip sts1=0x%08x (after %u loops)\n",
+                    MmioRead32 (USB_IPPC_BASE + U3D_SSUSB_IP_PW_STS1), (UINT32)i));
+          }
+
+          EFI_STATUS
+          EFIAPI
+          UsbXhciDxeEntry (
+            IN EFI_HANDLE        ImageHandle,
+            IN EFI_SYSTEM_TABLE  *SystemTable
+            )
+          {
+            EFI_STATUS  Status;
+
+            DEBUG ((DEBUG_INFO, "UsbXhci: entry, xhci@0x%08x ippc@0x%08x\n",
+                    USB_XHCI_BASE, USB_IPPC_BASE));
+
+            MtkUsbEnableGates ();
+            MtkUsbIpInit ();
+
+            DEBUG ((DEBUG_INFO, "UsbXhci: TODO phy init (0x11F40000) - see docs/19\n"));
+
+            Status = RegisterNonDiscoverableMmioDevice (
+                       NonDiscoverableDeviceTypeXhci,
+                       NonDiscoverableDeviceDmaTypeNonCoherent,
+                       NULL,
+                       NULL,
+                       1,
+                       (UINTN)USB_XHCI_BASE,
+                       (UINTN)USB_XHCI_SIZE
+                       );
+            if (EFI_ERROR (Status)) {
+              DEBUG ((DEBUG_ERROR, "UsbXhci: register failed %r\n", Status));
+              return Status;
+            }
+
+            DEBUG ((DEBUG_INFO, "UsbXhci: registered non-discoverable XHCI\n"));
+            return EFI_SUCCESS;
+          }          EOF
 
           cat > "$PKG/Drivers/UsbXhciDxe/UsbXhciDxe.inf" <<'EOF'
-[Defines]
-  INF_VERSION                    = 0x0001001B
-  BASE_NAME                      = UsbXhciDxe
-  FILE_GUID                      = 3B0D6C7E-9F21-4C8A-9D33-7C1E5A2B4F60
-  MODULE_TYPE                    = UEFI_DRIVER
-  VERSION_STRING                 = 1.0
-  ENTRY_POINT                    = UsbXhciDxeEntry
+          ## @file
+          # Register MediaTek MT6771 USB3 as non-discoverable XHCI (minimal bring-up).
+          #
+          # SPDX-License-Identifier: BSD-2-Clause-Patent
+          ##
 
-[Sources]
-  UsbXhciDxe.c
+          [Defines]
+            INF_VERSION                    = 0x0001001B
+            BASE_NAME                      = UsbXhciDxe
+            FILE_GUID                      = 3B0D6C7E-9F21-4C8A-9D33-7C1E5A2B4F60
+            MODULE_TYPE                    = UEFI_DRIVER
+            VERSION_STRING                 = 1.0
+            ENTRY_POINT                    = UsbXhciDxeEntry
 
-[Packages]
-  MdePkg/MdePkg.dec
-  MdeModulePkg/MdeModulePkg.dec
+          [Sources]
+            UsbXhciDxe.c
 
-[LibraryClasses]
-  BaseLib
-  DebugLib
-  IoLib
-  UefiBootServicesTableLib
-  UefiDriverEntryPoint
-  NonDiscoverableDeviceRegistrationLib
+          [Packages]
+            MdePkg/MdePkg.dec
+            MdeModulePkg/MdeModulePkg.dec
 
-[Protocols]
-  gEdkiiNonDiscoverableDeviceProtocolGuid
-EOF
+          [LibraryClasses]
+            BaseLib
+            DebugLib
+            IoLib
+            UefiBootServicesTableLib
+            UefiDriverEntryPoint
+            NonDiscoverableDeviceRegistrationLib
 
-          # FDF: add XHCI controller + our driver after UsbMassStorageDxe
+          [Protocols]
+            gEdkiiNonDiscoverableDeviceProtocolGuid          EOF
+
           FDF="$PKG/pbbm00.fdf"
           if ! grep -q "UsbXhciDxe" "$FDF"; then
-            sed -i '/UsbMassStorageDxe.inf/a INF MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf\nINF PBBM00Pkg/Drivers/UsbXhciDxe/UsbXhciDxe.inf' "$FDF"
+            sed -i '/UsbMassStorageDxe.inf/a INF MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf\nINF MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf\nINF PBBM00Pkg/Drivers/UsbXhciDxe/UsbXhciDxe.inf' "$FDF"
           fi
 
-          # payload extras: 164-byte placeholder ramdisk (LK asserts ramdisk_size != 0)
           mkdir -p payload
           printf 'Dummy Ramdisk to satisfy bootloader check: bootimg_ramdisk_sz != 0' > payload/ramdisk
-          head -c 164 /dev/zero >> payload/ramdisk 2>/dev/null || true
           truncate -s 164 payload/ramdisk
 
-          grep -n "Xhci" "$FDF"
+          grep -n "Xhci\|NonDiscoverable" "$FDF"
           ls -l payload
 
       - name: add XHCI components to DSC
         run: |
           DSC="$HOME/edk2-mtk/Silicon/MediaTek/MT8183Pkg/MT8183.dsc"
           if ! grep -q "UsbXhciDxe" "$DSC"; then
-            printf '\n  MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf\n  PBBM00Pkg/Drivers/UsbXhciDxe/UsbXhciDxe.inf\n' >> "$DSC"
+            printf '\n  MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf\n  MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf\n  PBBM00Pkg/Drivers/UsbXhciDxe/UsbXhciDxe.inf\n' >> "$DSC"
           fi
-          tail -n 6 "$DSC"
+          tail -n 8 "$DSC"
 
       - name: basetools
         continue-on-error: true
